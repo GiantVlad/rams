@@ -385,10 +385,17 @@ final class GameService
         return $currentIndex;
     }
 
-    private function startNextRoundOrFinish(Game $game): void
+    private function startNextRoundOrFinish(Game $game, ?array $freshPiles = null): void
     {
-        $players = $game->players;
-        $piles = $players->pluck('pile', 'seat_index')->all();
+        // Prefer the in-memory piles passed from finishRound (avoids re-reading
+        // the DB inside the same transaction, where MySQL REPEATABLE READ would
+        // return stale values). Fall back to a DB read for the five-same-suit
+        // branch that calls us directly.
+        if ($freshPiles !== null) {
+            $piles = $freshPiles;
+        } else {
+            $piles = $game->players()->get()->pluck('pile', 'seat_index')->all();
+        }
 
         if (Scoring::isGameEnd($piles)) {
             $game->status = 'finished';
@@ -613,7 +620,10 @@ final class GameService
             $player->save();
         }
 
-        $this->startNextRoundOrFinish($game);
+        // Pass the freshly-computed piles so startNextRoundOrFinish can check
+        // for game end without re-reading the DB (which may return stale values
+        // under MySQL REPEATABLE READ within the current transaction).
+        $this->startNextRoundOrFinish($game, $newPiles);
     }
 
     public function makeAiMove(Game $game): Game

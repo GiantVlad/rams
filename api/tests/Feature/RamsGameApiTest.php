@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Models\Game;
+use App\Services\Rams\GameService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -106,5 +108,48 @@ class RamsGameApiTest extends TestCase
         $nextPlayer = $state->json('game.current_player_index');
         $this->assertNotEquals($currentPlayer, $nextPlayer);
         $this->assertCount(1, $state->json('round.current_trick'));
+    }
+
+    /**
+     * Regression test: the game must end when a player's pile reaches 0 at the
+     * end of a round. Previously, startNextRoundOrFinish re-read piles from the
+     * database via $game->players inside the same DB transaction; under MySQL
+     * REPEATABLE READ the second read saw the pre-update snapshot, so the game
+     * would silently start another round even though the freshly-written pile
+     * was 0. The fix threads the in-memory piles from finishRound into
+     * startNextRoundOrFinish instead of re-reading from the DB.
+     *
+     * SQLite (used by the test suite) does not exhibit the snapshot-staleness
+     * behaviour, so this test exercises the fixed code path directly via
+     * reflection to prove the game ends when given piles that include 0,
+     * regardless of what the DB happens to return.
+     */
+    public function test_game_ends_when_pile_reaches_zero(): void
+    {
+        $create = $this->postJson('/api/games', ['seed' => 123]);
+        $gameId = $create->json('game.id');
+
+        $service = $this->app->make(GameService::class);
+        $method = new \ReflectionMethod($service, 'startNextRoundOrFinish');
+        $method->setAccessible(true);
+
+        $game = Game::find($gameId);
+
+        // Pile includes a 0: game must end.
+        $method->invoke($service, $game, [0, 10, 15, 20]);
+
+        $game->refresh();
+        $this->assertSame('finished', $game->status);
+        $this->assertSame(0, $game->winner_player_index);
+
+        // Piles > 0: game must continue to the next round.
+        $create2 = $this->postJson('/api/games', ['seed' => 456]);
+        $game2 = Game::find($create2->json('game.id'));
+        $method->invoke($service, $game2, [5, 10, 15, 20]);
+
+        $game2->refresh();
+        $this->assertSame('in_progress', $game2->status);
+        $this->assertNull($game2->winner_player_index);
+        $this->assertSame(2, $game2->round_number);
     }
 }
