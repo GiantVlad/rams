@@ -19,6 +19,8 @@ services:
       context: .
       dockerfile: docker/api.Dockerfile
     restart: unless-stopped
+    #volumes:
+    #  - ./api/storage:/var/www/html/storage
     environment:
       APP_ENV: production
       APP_DEBUG: "false"
